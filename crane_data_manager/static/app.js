@@ -51,7 +51,7 @@ const App = {
     $("#mute").onclick = () => { this.muted = !this.muted; localStorage.setItem("cdm.muted", this.muted ? "1" : "0"); $("#mute").textContent = this.muted ? "🔇" : "🔊"; if (!this.muted) this.beep(1); };
     $("#bell").onclick = () => location.hash = "#alarms";
     window.addEventListener("hashchange", () => this.route());
-    setInterval(() => $("#clock").textContent = this.fmtTime(Date.now() / 1000, true) + " Dubai", 1000);
+    setInterval(() => $("#clock").textContent = this.fmtTime(Date.now() / 1000, true), 1000);
     this.renderTerms();
     await this.poll();
     setInterval(() => this.poll(), 1500);
@@ -207,6 +207,21 @@ const App = {
     return d.toISOString().slice(0, 16);
   },
   today() { return this.localInput(Date.now() / 1000).slice(0, 10); },
+  /* PLC time (the crane PLC's own clock, the PLCTime field).
+     plcInput: a moment as text for the PLC-time pickers, from this PC's clock
+     (the PLC clocks run on the same local time).
+     fmtPlc: shows a PLC-clock time that the server sent as seconds. */
+  plcInput(ts) {
+    const d = new Date(ts * 1000), p = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  },
+  plcDayStart(ts) { const d = new Date(ts * 1000); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; },
+  fmtPlc(ts, withSec = true, withDate = true) {
+    if (ts === null || ts === undefined) return "";
+    const d = new Date(ts * 1000), p = n => String(n).padStart(2, "0");
+    const t = `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}${withSec ? ":" + p(d.getUTCSeconds()) : ""}`;
+    return withDate ? `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${t}` : t;
+  },
 
   toast(msg, kind = "") {
     const t = document.createElement("div");
@@ -354,7 +369,7 @@ const App = {
     on("drRaw", () => this.xray(crane, "registered"));
     on("drRawBad", () => this.xray(crane, "intruder"));
     on("drData", () => { Data.prefill = {cranes: [crane]}; location.hash = "#explorer"; this.closeCrane(); });
-    on("drExp", () => { Data.exportPrefill = {cranes: [crane], start: this.today() + "T00:00", stop: this.localInput(Date.now() / 1000)}; location.hash = "#export"; this.closeCrane(); });
+    on("drExp", () => { const n = Date.now() / 1000; Data.exportPrefill = {cranes: [crane], start: this.plcInput(this.plcDayStart(n)), stop: this.plcInput(n)}; location.hash = "#export"; this.closeCrane(); });
   },
 
   drawSparks(el, hist) {
@@ -484,7 +499,7 @@ App.views.alarms = {
   async loadHistory() {
     this.readF();
     const rows = await App.api("/api/events?" + this.qs());
-    $("#hTable").innerHTML = `<tr><th>Time (Dubai)</th><th>Category</th><th>Type</th><th>Severity</th><th>Crane</th><th>Message</th><th>Status</th></tr>` +
+    $("#hTable").innerHTML = `<tr><th>Time</th><th>Category</th><th>Type</th><th>Severity</th><th>Crane</th><th>Message</th><th>Status</th></tr>` +
       (rows.map(r => `<tr><td class="small" style="white-space:nowrap">${App.fmtTime(r.ts)}</td><td>${h(r.category)}</td><td class="small">${h(r.type)}</td><td>${badge(r.severity)}</td><td>${h(r.crane || "")}</td><td class="small">${h(r.message)}${r.ack_note ? `<br><i class="muted">note: ${h(r.ack_note)}</i>` : ""}</td>
         <td class="small">${r.severity === "alarm" ? (r.active ? "active" : `cleared ${App.fmtTime(r.cleared_ts, false)}`) + (r.acked ? " · ack" : "") : ""}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">Nothing in this period.</td></tr>`);
   },

@@ -17,14 +17,14 @@ import socket
 import struct
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cdm import config as C, db, layouts, registry  # noqa: E402
 
 
-def build_packet(version, t, wo, size=None, seed=0):
+def build_packet(version, t, wo, size=None, seed=0, plc_offset_h=0.0):
     n = size or int(version["packet_size"])
     data = bytearray(max(n, layouts.min_size(version["fields"])))
     phase = t / 40.0 + seed * 1.7
@@ -55,7 +55,7 @@ def build_packet(version, t, wo, size=None, seed=0):
             struct.pack_into(">I", data, f["slot"] * 4, (1 << 0) | (1 << 2) | (1 << 4) | (1 << 11)
                              if f["slot"] == 84 else 1)
         elif f["type"] == "TEXT":
-            txt = datetime.now(C.LOCAL_TZ).strftime("%Y-%m-%d-%H:%M:%S") \
+            txt = (datetime.now(C.LOCAL_TZ) + timedelta(hours=plc_offset_h)).strftime("%Y-%m-%d-%H:%M:%S") \
                 if f["name"] == "PLCTime" else "MNBU4519765"
             raw = txt.encode()[:f["length"]].ljust(f["length"], b" ")
             data[f["slot"] * 4:f["slot"] * 4 + f["length"]] = raw
@@ -71,6 +71,8 @@ def main():
     ap.add_argument("--size", type=int, default=None, help="force a packet size")
     ap.add_argument("--interval", type=float, default=1.2)
     ap.add_argument("--count", type=int, default=0, help="stop after N packets per crane")
+    ap.add_argument("--plc-offset", type=float, default=0.0,
+                    help="PLC clock offset in hours (e.g. -4 = PLC clock on UTC)")
     a = ap.parse_args()
     db.init()
     cranes = registry.list_cranes()
@@ -90,7 +92,7 @@ def main():
             wo += 1
         for c in cranes:
             seed = int(c["crane"][1:]) + ord(c["crane"][0])
-            sock.sendto(build_packet(vers[c["crane"]], t, wo, a.size, seed), (a.host, c["port"]))
+            sock.sendto(build_packet(vers[c["crane"]], t, wo, a.size, seed, a.plc_offset), (a.host, c["port"]))
         n += 1
         time.sleep(a.interval)
 

@@ -3,8 +3,17 @@ query.py
 ========
 Read-only queries on InfluxDB for the Data Explorer, Query and Export tabs.
 The platform builds the Flux for you (shown in the Query tab so it can be
-copied into InfluxDB notebooks). Times in the platform are Dubai time.
+copied into InfluxDB notebooks).
+
+Times: every time you choose or see in the Data Explorer, Query, Export and
+Replay is **PLC time** - the crane PLC's own clock, the PLCTime field
+("2026-12-10-10:15:30"). InfluxDB itself is unchanged: its points carry the
+time the collector received them. So a query searches InfluxDB a little
+wider (PLC_MARGIN on both sides) and then keeps only the rows whose PLCTime
+lies inside the window you chose. The margin covers PLC clocks set to local
+time or to UTC, plus normal clock drift.
 """
+import calendar
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +23,8 @@ from .influx import client
 
 WINDOWS = {"raw": None, "10s": "10s", "30s": "30s", "1m": "1m", "5m": "5m", "15m": "15m",
            "1h": "1h"}
+PLC_MARGIN = timedelta(hours=6)
+PLC_FMT = "%Y-%m-%d-%H:%M:%S"          # how the PLC writes PLCTime
 FORBIDDEN = re.compile(r"\bto\s*\(|\bhttp\.|\bsql\.|experimental|buckets\.|"
                        r"influxdata/influxdb/v1|\bdelete\b|\bsecrets\.", re.I)
 
@@ -28,6 +39,40 @@ def parse_local(s):
     if d.tzinfo is None:
         d = d.replace(tzinfo=C.LOCAL_TZ)
     return d.astimezone(timezone.utc)
+
+
+def plc_clock(x):
+    """A chosen time -> naive datetime on the PLC clock face.
+    Accepts '2026-12-10T10:00', '2026-12-10 10:00:00' or a datetime."""
+    if isinstance(x, datetime):
+        d = x
+        if d.tzinfo is not None:
+            d = d.astimezone(C.LOCAL_TZ).replace(tzinfo=None)
+        return d.replace(microsecond=0)
+    s = str(x).strip().replace(" ", "T")
+    d = datetime.fromisoformat(s)
+    if d.tzinfo is not None:
+        d = d.astimezone(C.LOCAL_TZ).replace(tzinfo=None)
+    return d.replace(microsecond=0)
+
+
+def plc_text(d):
+    """PLC clock face -> the PLCTime text format, e.g. 2026-12-10-10:00:00."""
+    return d.strftime(PLC_FMT)
+
+
+def parse_plctime(v):
+    """PLCTime text -> naive datetime, or None when it cannot be read."""
+    try:
+        return datetime.strptime(str(v)[:19], PLC_FMT)
+    except (TypeError, ValueError):
+        return None
+
+
+def show_plctime(v):
+    """PLCTime text as shown in tables: 2026-12-10 10:00:00."""
+    d = parse_plctime(v)
+    return d.strftime("%Y-%m-%d %H:%M:%S") if d else (v or "")
 
 
 def rfc(d):
@@ -68,16 +113,21 @@ def _clean(names, pattern=r"^[A-Za-z0-9_]+$"):
 
 
 def build_flux(spec, settings=None):
-    """spec: cranes, fields, start, stop (Dubai), window ('raw'/'10s'/...),
+    """spec: cranes, fields, start, stop (PLC time), window ('raw'/'10s'/...),
     fn ('mean'/'last'/'max'/'min'), limit."""
     s = settings or C.load_settings()
     cranes = _clean([c.upper() for c in spec["cranes"]])
     fields = _clean(list(spec.get("fields") or []))
+    if fields and "PLCTime" not in fields:
+        fields.append("PLCTime")                # needed to filter on PLC time
     if not cranes:
         raise ValueError("choose at least one crane")
-    start, stop = parse_local(spec["start"]), parse_local(spec["stop"])
-    if stop <= start:
+    a, z = plc_clock(spec["start"]), plc_clock(spec["stop"])
+    if z <= a:
         raise ValueError("the end time must be after the start time")
+    # search InfluxDB a little wider, then keep only rows inside the PLC-time window
+    start = a.replace(tzinfo=C.LOCAL_TZ).astimezone(timezone.utc) - PLC_MARGIN
+    stop = z.replace(tzinfo=C.LOCAL_TZ).astimezone(timezone.utc) + PLC_MARGIN
     window = WINDOWS.get(spec.get("window") or "raw")
     fn = spec.get("fn") or "mean"
     if fn not in ("mean", "last", "max", "min", "first"):
@@ -94,6 +144,8 @@ def build_flux(spec, settings=None):
                      ", ".join(f'"{f}"' for f in fields) + "]))\n")
     tail = ('  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")\n'
             '  |> drop(columns: ["_start", "_stop", "_measurement"])\n'
+            f'  |> filter(fn: (r) => exists r.PLCTime and r.PLCTime >= "{plc_text(a)}"'
+            f' and r.PLCTime < "{plc_text(z)}")\n'
             '  |> group(columns: ["crane_id"])\n'
             '  |> sort(columns: ["_time"])')
     if spec.get("limit"):
@@ -150,15 +202,12 @@ def run(spec, max_rows=5000):
     for r in rows:
         for k in r:
             seen.setdefault(k, None)
-    order = ["_time", "crane_id"] + [f for f in cat if f in seen] + \
-            [k for k in seen if k not in cat and k not in ("_time", "crane_id")]
+    skip = ("_time", "crane_id", "PLCTime")
+    order = ["crane_id"] + [f for f in cat if f in seen and f not in skip] + \
+            [k for k in seen if k not in cat and k not in skip]
     cols = [c for c in order if c in seen]
-    out = []
-    for r in rows:
-        t = r.get("_time")
-        out.append([t.astimezone(C.LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-                    if isinstance(t, datetime) else t] + [r.get(c) for c in cols[1:]])
-    return {"flux": flux, "columns": ["time (Dubai)"] + cols[1:], "rows": out,
+    out = [[show_plctime(r.get("PLCTime"))] + [r.get(c) for c in cols] for r in rows]
+    return {"flux": flux, "columns": ["PLC time"] + cols, "rows": out,
             "truncated": truncated}
 
 
@@ -177,30 +226,34 @@ def run_flux(flux, max_rows=5000):
         for k in r:
             keys.setdefault(k, None)
     cols = list(keys)
-    out = [[(v.astimezone(C.LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    out = [[(v.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
              if isinstance(v, datetime) else v) for v in (r.get(c) for c in cols)] for r in rows]
     return {"columns": cols, "rows": out, "truncated": truncated}
 
 
 def positions(cranes, start, stop, every="5s"):
-    """For Replay on the yard map: gantry / trolley / hoist positions."""
+    """For Replay on the yard map: gantry / trolley / hoist positions.
+    Times are PLC time, sent as seconds of the PLC clock face (read as UTC)."""
     spec = {"cranes": cranes, "start": start, "stop": stop, "window": every, "fn": "last",
             "fields": ["In_GANTRY1", "In_TROLLEYPOMUX", "In_HOIST", "Step", "WorkorderIdent"]}
     flux = build_flux(spec)
     out = {}
     for r in iter_rows(flux):
-        t = r.get("_time")
+        d = parse_plctime(r.get("PLCTime"))
+        if not d:
+            continue
         out.setdefault(r.get("crane_id"), []).append(
-            [t.timestamp() if isinstance(t, datetime) else t, r.get("In_GANTRY1"),
+            [calendar.timegm(d.timetuple()), r.get("In_GANTRY1"),
              r.get("In_TROLLEYPOMUX"), r.get("In_HOIST"), r.get("Step")])
+    for v in out.values():
+        v.sort(key=lambda p: p[0])
     return out
 
 
 def day_chunks(start, stop, from_time=None, to_time=None):
-    """Split [start, stop) (Dubai) in per-day pieces, optionally only a time
+    """Split [start, stop) (PLC time) in per-day pieces, optionally only a time
     window on every day (e.g. 10:00-12:00)."""
-    a = parse_local(start).astimezone(C.LOCAL_TZ)
-    z = parse_local(stop).astimezone(C.LOCAL_TZ)
+    a, z = plc_clock(start), plc_clock(stop)
     out = []
     day = a.replace(hour=0, minute=0, second=0, microsecond=0)
     while day < z:

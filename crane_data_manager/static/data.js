@@ -42,14 +42,14 @@ const Data = {
 
   timePicker(el, st) {
     const now = Date.now() / 1000;
-    st.start = st.start || App.localInput(now - 3600);
-    st.stop = st.stop || App.localInput(now);
-    el.innerHTML = `<b class="small">Time (Dubai)</b>
+    st.start = st.start || App.plcInput(now - 3600);
+    st.stop = st.stop || App.plcInput(now);
+    el.innerHTML = `<b class="small">PLC time</b> <span class="small muted" title="Rows are chosen by the PLCTime field - the crane PLC's own clock">(PLCTime)</span>
       <div class="chips" style="margin:4px 0">${[["1h", "Last hour"], ["6h", "6 h"], ["today", "Today"], ["yest", "Yesterday"], ["7d", "7 days"]].map(([k, t]) => `<button class="chip" data-q="${k}">${t}</button>`).join("")}</div>
       <div class="row" style="gap:6px"><input type="datetime-local" id="tpA" value="${st.start}"><span>→</span><input type="datetime-local" id="tpB" value="${st.stop}"></div>`;
-    const set = (a, b) => { st.start = App.localInput(a); st.stop = App.localInput(b); $("#tpA", el).value = st.start; $("#tpB", el).value = st.stop; };
+    const set = (a, b) => { st.start = App.plcInput(a); st.stop = App.plcInput(b); $("#tpA", el).value = st.start; $("#tpB", el).value = st.stop; };
     $$("[data-q]", el).forEach(b => b.onclick = () => {
-      const n = Date.now() / 1000, day0 = Math.floor((n + 4 * 3600) / 86400) * 86400 - 4 * 3600;
+      const n = Date.now() / 1000, day0 = App.plcDayStart(n);
       ({"1h": () => set(n - 3600, n), "6h": () => set(n - 6 * 3600, n), today: () => set(day0, n), yest: () => set(day0 - 86400, day0), "7d": () => set(n - 7 * 86400, n)})[b.dataset.q]();
     });
     $("#tpA", el).onchange = e => st.start = e.target.value;
@@ -68,7 +68,8 @@ const Data = {
     const numCols = columns.map((c, i) => i).filter(i => i !== ti && i !== ci && rows.some(r => typeof r[i] === "number"));
     const series = {};
     rows.forEach(r => {
-      const t = Date.parse(r[ti].replace(" ", "T") + "+04:00") / 1000;
+      const t = Date.parse(String(r[ti]).replace(" ", "T") + "Z") / 1000;     // PLC time
+      if (isNaN(t)) return;
       numCols.forEach(i => { if (typeof r[i] === "number") { const k = `${r[ci] || ""} ${columns[i]}`.trim(); (series[k] = series[k] || []).push([t, r[i]]); } });
     });
     const keys = Object.keys(series);
@@ -95,7 +96,7 @@ const Data = {
       const css = getComputedStyle(document.documentElement);
       g.font = "11px Segoe UI, sans-serif"; g.fillStyle = css.getPropertyValue("--text2"); g.strokeStyle = css.getPropertyValue("--s2"); g.lineWidth = 1;
       for (let i = 0; i <= 5; i++) { const v = lo + (hi - lo) * i / 5, y = Y(v); g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke(); g.fillText(Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(2), 4, y + 4); }
-      for (let i = 0; i <= 6; i++) { const t = t0 + (t1 - t0) * i / 6; g.fillText(App.fmtTime(t, false, (t1 - t0) > 86400), X(t) - 18, H - 8); }
+      for (let i = 0; i <= 6; i++) { const t = t0 + (t1 - t0) * i / 6; g.fillText(App.fmtPlc(t, false, (t1 - t0) > 86400), X(t) - 18, H - 8); }
       shown.forEach(k => {
         const s = series[k]; g.strokeStyle = pal[keys.indexOf(k) % pal.length]; g.lineWidth = 1.6; g.beginPath();
         let prev = null;
@@ -105,7 +106,7 @@ const Data = {
       if (hx != null && hx > L) {
         const t = t0 + (hx - L) / (W - L - R) * (t1 - t0);
         g.strokeStyle = css.getPropertyValue("--text2"); g.beginPath(); g.moveTo(hx, T); g.lineTo(hx, H - B); g.stroke();
-        const lines = [App.fmtTime(t)];
+        const lines = [App.fmtPlc(t)];
         shown.forEach(k => { const s = series[k]; let best = null; for (const p of s) { if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p; } if (best) lines.push(`${k}: ${App.num(best[1], 3)}`); });
         tip.innerHTML = lines.map(h).join("<br>"); tip.style.display = "block";
         tip.style.left = Math.min(hx + 14, W - 220) + "px"; tip.style.top = "14px";
@@ -208,7 +209,7 @@ App.views.query = {
       if (!st.cranes.length) st.cranes = Data.cranesAll().slice(0, 1);
       st.fields.splice(0); st.window = "raw";
       this.limit = b.dataset.tpl === "validate" ? 100 : null;
-      if (b.dataset.tpl === "validate") { const n = Date.now() / 1000; st.start = App.localInput(n - 7 * 86400); st.stop = App.localInput(n); }
+      if (b.dataset.tpl === "validate") { const n = Date.now() / 1000; st.start = App.plcInput(n - 7 * 86400); st.stop = App.plcInput(n); }
       drawAll(); this.flux();
     });
     $("#qRun").onclick = () => this.run();
@@ -248,7 +249,7 @@ App.views.query = {
       e.preventDefault();
       const q = list.find(x => x.id == a.dataset.id).spec;
       const n = Date.now() / 1000;
-      Object.assign(this.st, q, q.relative ? {start: App.localInput(n - q.relative), stop: App.localInput(n)} : {});
+      Object.assign(this.st, q, q.relative ? {start: App.plcInput(n - q.relative), stop: App.plcInput(n)} : {});
       this.render($("#view"));
       this.run();
     });
@@ -258,7 +259,7 @@ App.views.query = {
 
 /* ── Export ── */
 App.views.export = {
-  st: {cranes: [], fields: [], start: null, stop: null, window: "raw", fn: "mean", layout: "file_per_crane_day", format: "xlsx", time_style: "local", plctime: true, from_time: "", to_time: ""},
+  st: {cranes: [], fields: [], start: null, stop: null, window: "raw", fn: "mean", layout: "file_per_crane_day", format: "xlsx", time_style: "plc", plctime: true, from_time: "", to_time: ""},
   render(el) {
     const st = this.st;
     if (Data.exportPrefill) { Object.assign(st, Data.exportPrefill); Data.exportPrefill = null; }
@@ -272,15 +273,19 @@ App.views.export = {
           <option value="file_per_crane_day">One file per crane per day, zipped (CRANE_YYYY-MM-DD - Gantry Watch naming)</option>
           <option value="sheet_per_crane">One file, one sheet per crane</option>
           <option value="combined">One file, all cranes in one sheet</option></select></label>
-        <div class="row"><label class="f">Format<select id="xFmt"><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV</option></select></label>
-          <label class="f">Time column<select id="xTs"><option value="local">Dubai time (Time, Crane …)</option><option value="influx">Like an InfluxDB download (_time UTC, crane_id …)</option></select></label></div>
-        <label class="chk"><input type="checkbox" id="xPlc" ${st.plctime ? "checked" : ""}> Include the PLCTime column</label>
+        <div class="row"><label class="f">Format<select id="xFmt"><option value="xlsx">Excel (.xlsx)</option><option value="csv">CSV</option><option value="json">JSON</option></select></label>
+          <label class="f">Time column<select id="xTs"><option value="plc">PLC time (PLC time, Crane …)</option><option value="influx">Like an InfluxDB download (_time UTC, crane_id …)</option></select></label></div>
+        <label class="chk"><input type="checkbox" id="xPlc" ${st.plctime ? "checked" : ""}> Also include the PLCTime column</label>
+        <div class="small muted">Rows are chosen by PLC time (the PLCTime field). Each file / sheet / JSON object starts with the PLC time.</div>
         <div id="xFields"></div>
         <div class="small muted" id="xEst"></div>
         <div class="row"><button class="btn primary" id="xGo">Start export</button></div>
       </div>
       <div class="col"><div class="card flat"><h3>Exports</h3><div id="xJobs"></div><div class="small muted">The last 20 exports are kept for download. Exports run in the background - you can keep working.</div></div></div></div>`;
+    if (st.time_style === "local") st.time_style = "plc";
     $("#xLayout").value = st.layout; $("#xFmt").value = st.format; $("#xTs").value = st.time_style;
+    const plcOpt = () => $("#xPlc").closest("label").style.display = $("#xTs").value === "influx" ? "" : "none";
+    $("#xTs").addEventListener("change", plcOpt); plcOpt();
     const reloadFields = () => Data.fieldPicker($("#xFields"), st.cranes, st.fields);
     Data.cranePicker($("#xCr"), st.cranes, () => { reloadFields(); this.estimate(); });
     Data.timePicker($("#xTime"), st);

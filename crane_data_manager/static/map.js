@@ -790,8 +790,8 @@ const MapView = {
     const now = Date.now() / 1000;
     const cr = (App.live ? App.live.cranes : []).map(c => c.crane);
     bar.innerHTML = `<h4>Replay a past period on the yard</h4><div class="row">
-      <label class="f">From (Dubai)<input type="datetime-local" id="rpFrom" value="${App.localInput(now - 3600)}"></label>
-      <label class="f">To<input type="datetime-local" id="rpTo" value="${App.localInput(now)}"></label>
+      <label class="f">From (PLC time)<input type="datetime-local" id="rpFrom" value="${App.plcInput(now - 3600)}"></label>
+      <label class="f">To<input type="datetime-local" id="rpTo" value="${App.plcInput(now)}"></label>
       <label class="f">Cranes (max 20)<select id="rpCranes" multiple size="3" style="min-width:160px">${cr.map(c => `<option selected>${c}</option>`).join("")}</select></label>
       <button class="cty-btn primary" id="rpLoad">Load replay</button><span class="grow"></span>
       <button class="cty-btn" id="rpPlay" disabled>▶ Play</button>
@@ -823,7 +823,7 @@ const MapView = {
     if (!r) return;
     r.i = i;
     const t = r.times[i];
-    $("#rpTime").textContent = App.fmtTime(t);
+    $("#rpTime").textContent = App.fmtPlc(t) + " PLC";
     $("#rpSlider").value = i;
     const cranes = r.cranes.map(c => {
       const pts = r.data[c] || [];
